@@ -1,0 +1,1065 @@
+AWSTemplateFormatVersion: '2010-09-09'
+Description: Nordvik Fastigheter tenant portal.
+
+Parameters:
+  ProjectPrefix:
+    Type: String
+    Default: nordvik
+    AllowedPattern: '[a-z0-9-]+'
+    Description: Resource name prefix.
+  AdminCidr:
+    Type: String
+    Default: 198.51.100.0/24
+    Description: Restricts SSH, WordPress admin and login pages.
+  NotificationEmail:
+    Type: String
+    Default: drift@nordvik.se
+    Description: Email address for CloudWatch alarms.
+  BackupBucketSuffix:
+    Type: String
+    Default: nimkam-01
+    AllowedPattern: '[a-z0-9-]+'
+    Description: Unique suffix to make the S3 bucket globally unique. Change if already taken.
+  WebInstanceType:
+    Type: String
+    Default: t3.micro
+    AllowedValues: [t3.micro, t3.small, t3.medium]
+  DbInstanceClass:
+    Type: String
+    Default: db.t3.micro
+    AllowedValues: [db.t3.micro, db.t3.small, db.t3.medium]
+  AdminUser:
+    Type: String
+    Default: wpadmin
+    AllowedPattern: '[a-zA-Z0-9]+'
+  DbName:
+    Type: String
+    Default: wordpress
+    AllowedPattern: '[a-zA-Z0-9]+'
+
+Resources:
+  Vpc:
+    Type: AWS::EC2::VPC
+    Properties:
+      CidrBlock: 10.0.0.0/16
+      EnableDnsSupport: true
+      EnableDnsHostnames: true
+      Tags:
+        - Key: Name
+          Value: !Sub '${ProjectPrefix}-vpc'
+
+  InternetGateway:
+    Type: AWS::EC2::InternetGateway
+    Properties:
+      Tags:
+        - Key: Name
+          Value: !Sub '${ProjectPrefix}-igw'
+
+  VpcIgwAttachment:
+    Type: AWS::EC2::VPCGatewayAttachment
+    Properties:
+      VpcId: !Ref Vpc
+      InternetGatewayId: !Ref InternetGateway
+
+  PublicSubnetA:
+    Type: AWS::EC2::Subnet
+    Properties:
+      VpcId: !Ref Vpc
+      CidrBlock: 10.0.1.0/24
+      AvailabilityZone: !Select [0, !GetAZs '']
+      MapPublicIpOnLaunch: true
+      Tags:
+        - Key: Name
+          Value: !Sub '${ProjectPrefix}-public-a'
+
+  PublicSubnetB:
+    Type: AWS::EC2::Subnet
+    Properties:
+      VpcId: !Ref Vpc
+      CidrBlock: 10.0.3.0/24
+      AvailabilityZone: !Select [1, !GetAZs '']
+      MapPublicIpOnLaunch: true
+      Tags:
+        - Key: Name
+          Value: !Sub '${ProjectPrefix}-public-b'
+
+  PrivateDbSubnetA:
+    Type: AWS::EC2::Subnet
+    Properties:
+      VpcId: !Ref Vpc
+      CidrBlock: 10.0.2.0/24
+      AvailabilityZone: !Select [0, !GetAZs '']
+      MapPublicIpOnLaunch: false
+      Tags:
+        - Key: Name
+          Value: !Sub '${ProjectPrefix}-private-db-a'
+
+  PrivateDbSubnetB:
+    Type: AWS::EC2::Subnet
+    Properties:
+      VpcId: !Ref Vpc
+      CidrBlock: 10.0.4.0/24
+      AvailabilityZone: !Select [1, !GetAZs '']
+      MapPublicIpOnLaunch: false
+      Tags:
+        - Key: Name
+          Value: !Sub '${ProjectPrefix}-private-db-b'
+
+  PublicRouteTable:
+    Type: AWS::EC2::RouteTable
+    Properties:
+      VpcId: !Ref Vpc
+      Tags:
+        - Key: Name
+          Value: !Sub '${ProjectPrefix}-public-rt'
+
+  PublicDefaultRoute:
+    Type: AWS::EC2::Route
+    DependsOn: VpcIgwAttachment
+    Properties:
+      RouteTableId: !Ref PublicRouteTable
+      DestinationCidrBlock: 0.0.0.0/0
+      GatewayId: !Ref InternetGateway
+
+  PublicRouteAssociationA:
+    Type: AWS::EC2::SubnetRouteTableAssociation
+    Properties:
+      SubnetId: !Ref PublicSubnetA
+      RouteTableId: !Ref PublicRouteTable
+
+  PublicRouteAssociationB:
+    Type: AWS::EC2::SubnetRouteTableAssociation
+    Properties:
+      SubnetId: !Ref PublicSubnetB
+      RouteTableId: !Ref PublicRouteTable
+
+  PublicNacl:
+    Type: AWS::EC2::NetworkAcl
+    Properties:
+      VpcId: !Ref Vpc
+      Tags:
+        - Key: Name
+          Value: !Sub '${ProjectPrefix}-public-nacl'
+
+  NaclInHttp:
+    Type: AWS::EC2::NetworkAclEntry
+    Properties:
+      NetworkAclId: !Ref PublicNacl
+      RuleNumber: 100
+      Protocol: 6
+      RuleAction: allow
+      Egress: false
+      CidrBlock: 0.0.0.0/0
+      PortRange: {From: 80, To: 80}
+
+  NaclInHttps:
+    Type: AWS::EC2::NetworkAclEntry
+    Properties:
+      NetworkAclId: !Ref PublicNacl
+      RuleNumber: 110
+      Protocol: 6
+      RuleAction: allow
+      Egress: false
+      CidrBlock: 0.0.0.0/0
+      PortRange: {From: 443, To: 443}
+
+  NaclInSsh:
+    Type: AWS::EC2::NetworkAclEntry
+    Properties:
+      NetworkAclId: !Ref PublicNacl
+      RuleNumber: 120
+      Protocol: 6
+      RuleAction: allow
+      Egress: false
+      CidrBlock: !Ref AdminCidr
+      PortRange: {From: 22, To: 22}
+
+  NaclInEphemeral:
+    Type: AWS::EC2::NetworkAclEntry
+    Properties:
+      NetworkAclId: !Ref PublicNacl
+      RuleNumber: 130
+      Protocol: 6
+      RuleAction: allow
+      Egress: false
+      CidrBlock: 0.0.0.0/0
+      PortRange: {From: 1024, To: 65535}
+
+  NaclOutHttp:
+    Type: AWS::EC2::NetworkAclEntry
+    Properties:
+      NetworkAclId: !Ref PublicNacl
+      RuleNumber: 100
+      Protocol: 6
+      RuleAction: allow
+      Egress: true
+      CidrBlock: 0.0.0.0/0
+      PortRange: {From: 80, To: 80}
+
+  NaclOutHttps:
+    Type: AWS::EC2::NetworkAclEntry
+    Properties:
+      NetworkAclId: !Ref PublicNacl
+      RuleNumber: 110
+      Protocol: 6
+      RuleAction: allow
+      Egress: true
+      CidrBlock: 0.0.0.0/0
+      PortRange: {From: 443, To: 443}
+
+  NaclOutEphemeral:
+    Type: AWS::EC2::NetworkAclEntry
+    Properties:
+      NetworkAclId: !Ref PublicNacl
+      RuleNumber: 120
+      Protocol: 6
+      RuleAction: allow
+      Egress: true
+      CidrBlock: 0.0.0.0/0
+      PortRange: {From: 1024, To: 65535}
+
+  NaclOutDatabase:
+    Type: AWS::EC2::NetworkAclEntry
+    Properties:
+      NetworkAclId: !Ref PublicNacl
+      RuleNumber: 140
+      Protocol: 6
+      RuleAction: allow
+      Egress: true
+      CidrBlock: 10.0.0.0/16
+      PortRange: {From: 3306, To: 3306}
+
+  NaclOutEfs:
+    Type: AWS::EC2::NetworkAclEntry
+    Properties:
+      NetworkAclId: !Ref PublicNacl
+      RuleNumber: 150
+      Protocol: 6
+      RuleAction: allow
+      Egress: true
+      CidrBlock: 10.0.0.0/16
+      PortRange: {From: 2049, To: 2049}
+
+  PublicSubnetANacl:
+    Type: AWS::EC2::SubnetNetworkAclAssociation
+    Properties:
+      SubnetId: !Ref PublicSubnetA
+      NetworkAclId: !Ref PublicNacl
+
+  PublicSubnetBNacl:
+    Type: AWS::EC2::SubnetNetworkAclAssociation
+    Properties:
+      SubnetId: !Ref PublicSubnetB
+      NetworkAclId: !Ref PublicNacl
+
+  S3GatewayEndpoint:
+    Type: AWS::EC2::VPCEndpoint
+    Properties:
+      VpcId: !Ref Vpc
+      VpcEndpointType: Gateway
+      ServiceName: !Sub 'com.amazonaws.${AWS::Region}.s3'
+      RouteTableIds:
+        - !Ref PublicRouteTable
+
+  AlbSecurityGroup:
+    Type: AWS::EC2::SecurityGroup
+    Properties:
+      GroupDescription: HTTP AND HTTPS from everyone to the load balancer
+      VpcId: !Ref Vpc
+      SecurityGroupIngress:
+        - IpProtocol: tcp
+          FromPort: 80
+          ToPort: 80
+          CidrIp: 0.0.0.0/0
+        - IpProtocol: tcp
+          FromPort: 443
+          ToPort: 443
+          CidrIp: 0.0.0.0/0
+      Tags:
+        - Key: Name
+          Value: !Sub '${ProjectPrefix}-alb-sg'
+
+  WebSecurityGroup:
+    Type: AWS::EC2::SecurityGroup
+    Properties:
+      GroupDescription: WordPress web tier - ingress only from ALB
+      VpcId: !Ref Vpc
+      SecurityGroupIngress:
+        - IpProtocol: tcp
+          FromPort: 22
+          ToPort: 22
+          CidrIp: !Ref AdminCidr
+        - IpProtocol: tcp
+          FromPort: 80
+          ToPort: 80
+          SourceSecurityGroupId: !Ref AlbSecurityGroup
+      Tags:
+        - Key: Name
+          Value: !Sub '${ProjectPrefix}-web-sg'
+
+  DbSecurityGroup:
+    Type: AWS::EC2::SecurityGroup
+    Properties:
+      GroupDescription: MySQL only from Nordvik WordPress instances
+      VpcId: !Ref Vpc
+      SecurityGroupIngress:
+        - IpProtocol: tcp
+          FromPort: 3306
+          ToPort: 3306
+          SourceSecurityGroupId: !Ref WebSecurityGroup
+      Tags:
+        - Key: Name
+          Value: !Sub '${ProjectPrefix}-db-sg'
+
+  EfsSecurityGroup:
+    Type: AWS::EC2::SecurityGroup
+    Properties:
+      GroupDescription: NFS EFS access only from WordPress instances
+      VpcId: !Ref Vpc
+      SecurityGroupIngress:
+        - IpProtocol: tcp
+          FromPort: 2049
+          ToPort: 2049
+          SourceSecurityGroupId: !Ref WebSecurityGroup
+      Tags:
+        - Key: Name
+          Value: !Sub '${ProjectPrefix}-efs-sg'
+
+  BackupBucket:
+    Type: AWS::S3::Bucket
+    Properties:
+      BucketName: !Sub '${ProjectPrefix}-backup-${BackupBucketSuffix}'
+      PublicAccessBlockConfiguration:
+        BlockPublicAcls: true
+        BlockPublicPolicy: true
+        IgnorePublicAcls: true
+        RestrictPublicBuckets: true
+      BucketEncryption:
+        ServerSideEncryptionConfiguration:
+          - ServerSideEncryptionByDefault:
+              SSEAlgorithm: AES256
+      VersioningConfiguration:
+        Status: Enabled
+      LifecycleConfiguration:
+        Rules:
+          - Id: DeleteBackupObjectsAfter30Days
+            Status: Enabled
+            ExpirationInDays: 30
+            NoncurrentVersionExpiration:
+              NoncurrentDays: 30
+            AbortIncompleteMultipartUpload:
+              DaysAfterInitiation: 7
+      Tags:
+        - Key: Name
+          Value: !Sub '${ProjectPrefix}-backup-bucket'
+
+  DbAdminSecret:
+    Type: AWS::SecretsManager::Secret
+    Properties:
+      Name: !Sub '${ProjectPrefix}/rds/master'
+      Description: Nordvik RDS master credentials
+      GenerateSecretString:
+        SecretStringTemplate: !Sub '{"username":"${AdminUser}"}'
+        GenerateStringKey: password
+        PasswordLength: 32
+        ExcludePunctuation: true
+
+  WordpressAdminSecret:
+    Type: AWS::SecretsManager::Secret
+    Properties:
+      Name: !Sub '${ProjectPrefix}/wordpress/admin'
+      Description: Initial WordPress administrator credentials
+      GenerateSecretString:
+        SecretStringTemplate: '{"username":"nordvikadmin"}'
+        GenerateStringKey: password
+        PasswordLength: 32
+        ExcludePunctuation: true
+
+  WordpressDbSecret:
+    Type: AWS::SecretsManager::Secret
+    Properties:
+      Name: !Sub '${ProjectPrefix}/wordpress/database'
+      Description: Nordvik WordPress database application credentials
+      GenerateSecretString:
+        SecretStringTemplate: '{"username":"wpuser"}'
+        GenerateStringKey: password
+        PasswordLength: 32
+        ExcludePunctuation: true
+      
+  WordpressAuthSecret:
+    Type: AWS::SecretsManager::Secret
+    Properties:
+      Name: !Sub '${ProjectPrefix}/wordpress/auth'
+      Description: Shared WordPress authentication key
+      GenerateSecretString:
+        PasswordLength: 64
+        ExcludePunctuation: true
+
+  DbSubnetGroup:
+    Type: AWS::RDS::DBSubnetGroup
+    Properties:
+      DBSubnetGroupDescription: Nordvik private database subnets in two AZs
+      SubnetIds:
+        - !Ref PrivateDbSubnetA
+        - !Ref PrivateDbSubnetB
+      Tags:
+        - Key: Name
+          Value: !Sub '${ProjectPrefix}-db-subnets'
+
+  Database:
+    Type: AWS::RDS::DBInstance
+    DeletionPolicy: Delete
+    UpdateReplacePolicy: Delete
+    Properties:
+      DBInstanceIdentifier: !Sub '${ProjectPrefix}-db'
+      Engine: mysql
+      DBInstanceClass: !Ref DbInstanceClass
+      AllocatedStorage: 20
+      MaxAllocatedStorage: 50
+      StorageType: gp3
+      StorageEncrypted: true
+      MultiAZ: true
+      DBName: !Ref DbName
+      MasterUsername: !Sub '{{resolve:secretsmanager:${DbAdminSecret}:SecretString:username}}'
+      MasterUserPassword: !Sub '{{resolve:secretsmanager:${DbAdminSecret}:SecretString:password}}'
+      DBSubnetGroupName: !Ref DbSubnetGroup
+      VPCSecurityGroups:
+        - !Ref DbSecurityGroup
+      PubliclyAccessible: false
+      BackupRetentionPeriod: 1
+      AutoMinorVersionUpgrade: true
+      DeletionProtection: false
+      CopyTagsToSnapshot: true
+      Tags:
+        - Key: Name
+          Value: !Sub '${ProjectPrefix}-db'
+
+  EfsFileSystem:
+    Type: AWS::EFS::FileSystem
+    Properties:
+      Encrypted: true
+      PerformanceMode: generalPurpose
+      ThroughputMode: bursting
+      LifecyclePolicies:
+        - TransitionToIA: AFTER_30_DAYS
+      BackupPolicy:
+        Status: ENABLED
+
+  EfsAccessPoint:
+    Type: AWS::EFS::AccessPoint
+    Properties:
+      FileSystemId: !Ref EfsFileSystem
+      PosixUser:
+        Uid: '48'
+        Gid: '48'
+      RootDirectory:
+        Path: /wordpress/uploads
+        CreationInfo:
+          OwnerUid: '48'
+          OwnerGid: '48'
+          Permissions: '0775'
+
+  EfsMountTargetA:
+    Type: AWS::EFS::MountTarget
+    Properties:
+      FileSystemId: !Ref EfsFileSystem
+      SubnetId: !Ref PublicSubnetA
+      SecurityGroups:
+        - !Ref EfsSecurityGroup
+
+  EfsMountTargetB:
+    Type: AWS::EFS::MountTarget
+    Properties:
+      FileSystemId: !Ref EfsFileSystem
+      SubnetId: !Ref PublicSubnetB
+      SecurityGroups:
+        - !Ref EfsSecurityGroup
+
+  WebLogGroup:
+    Type: AWS::Logs::LogGroup
+    Properties:
+      LogGroupName: !Sub '/aws/${ProjectPrefix}/wordpress'
+      RetentionInDays: 14
+
+  WebInstanceRole:
+    Type: AWS::IAM::Role
+    Properties:
+      RoleName: !Sub '${ProjectPrefix}-web-role'
+      AssumeRolePolicyDocument:
+        Version: '2012-10-17'
+        Statement:
+          - Effect: Allow
+            Principal:
+              Service: ec2.amazonaws.com
+            Action: sts:AssumeRole
+      ManagedPolicyArns:
+        - arn:aws:iam::aws:policy/CloudWatchAgentServerPolicy
+      Policies:
+        - PolicyName: NordvikAppSecretsRead
+          PolicyDocument:
+            Version: '2012-10-17'
+            Statement:
+              - Effect: Allow
+                Action:
+                  - secretsmanager:GetSecretValue
+                Resource:
+                  - !Ref DbAdminSecret
+                  - !Ref WordpressDbSecret
+                  - !Ref WordpressAdminSecret
+                  - !Ref WordpressAuthSecret
+        - PolicyName: NordvikBackupBucketNoDelete
+          PolicyDocument:
+            Version: '2012-10-17'
+            Statement:
+              - Effect: Allow
+                Action:
+                  - s3:PutObject
+                  - s3:GetObject
+                Resource: !Sub '${BackupBucket.Arn}/*'
+              - Effect: Allow
+                Action:
+                  - s3:ListBucket
+                Resource: !GetAtt BackupBucket.Arn
+        - PolicyName: NordvikEfsClientAccess
+          PolicyDocument:
+            Version: '2012-10-17'
+            Statement:
+              - Effect: Allow
+                Action:
+                  - elasticfilesystem:ClientMount
+                  - elasticfilesystem:ClientWrite
+                Resource: !GetAtt EfsFileSystem.Arn
+                Condition:
+                  StringEquals:
+                    elasticfilesystem:AccessPointArn: !GetAtt EfsAccessPoint.Arn
+      Tags:
+        - Key: Name
+          Value: !Sub '${ProjectPrefix}-web-role'
+
+  WebInstanceProfile:
+    Type: AWS::IAM::InstanceProfile
+    Properties:
+      InstanceProfileName: !Sub '${ProjectPrefix}-web-instance-profile'
+      Roles:
+        - !Ref WebInstanceRole
+
+  TargetGroup:
+    Type: AWS::ElasticLoadBalancingV2::TargetGroup
+    Properties:
+      Name: !Sub '${ProjectPrefix}-web-tg'
+      VpcId: !Ref Vpc
+      Protocol: HTTP
+      Port: 80
+      TargetType: instance
+      HealthCheckEnabled: true
+      HealthCheckProtocol: HTTP
+      HealthCheckPath: /
+      HealthCheckIntervalSeconds: 15
+      HealthyThresholdCount: 2
+      UnhealthyThresholdCount: 2
+      Matcher:
+        HttpCode: '200'
+      Tags:
+        - Key: Name
+          Value: !Sub '${ProjectPrefix}-web-tg'
+
+  LoadBalancer:
+    Type: AWS::ElasticLoadBalancingV2::LoadBalancer
+    Properties:
+      Name: !Sub '${ProjectPrefix}-alb'
+      Scheme: internet-facing
+      Type: application
+      IpAddressType: ipv4
+      Subnets:
+        - !Ref PublicSubnetA
+        - !Ref PublicSubnetB
+      SecurityGroups:
+        - !Ref AlbSecurityGroup
+      LoadBalancerAttributes:
+        - Key: idle_timeout.timeout_seconds
+          Value: '60'
+        - Key: deletion_protection.enabled
+          Value: 'false'
+      Tags:
+        - Key: Name
+          Value: !Sub '${ProjectPrefix}-alb'
+
+  HttpListener:
+    Type: AWS::ElasticLoadBalancingV2::Listener
+    Properties:
+      LoadBalancerArn: !Ref LoadBalancer
+      Port: 80
+      Protocol: HTTP
+      DefaultActions:
+        - Type: forward
+          TargetGroupArn: !Ref TargetGroup
+
+  LaunchTemplate:
+    Type: AWS::EC2::LaunchTemplate
+    DependsOn:
+      - EfsMountTargetA
+      - EfsMountTargetB
+      - Database
+    Properties:
+      LaunchTemplateName: !Sub '${ProjectPrefix}-web-lt'
+      LaunchTemplateData:
+        ImageId: '{{resolve:ssm:/aws/service/ami-amazon-linux-latest/al2023-ami-kernel-default-x86_64}}'
+        InstanceType: !Ref WebInstanceType
+        IamInstanceProfile:
+          Arn: !GetAtt WebInstanceProfile.Arn
+        SecurityGroupIds:
+          - !Ref WebSecurityGroup
+        KeyName: !Sub '${ProjectPrefix}-key'
+        MetadataOptions:
+          HttpTokens: required
+          HttpPutResponseHopLimit: 1
+          HttpEndpoint: enabled
+        BlockDeviceMappings:
+          - DeviceName: /dev/xvda
+            Ebs:
+              VolumeSize: 10
+              VolumeType: gp3
+              Encrypted: true
+              DeleteOnTermination: true
+        UserData:
+          Fn::Base64:
+            Fn::Sub:
+              - |
+                #!/bin/bash
+                set -euo pipefail
+                exec > >(tee -a /var/log/nordvik-bootstrap.log | logger -t nordvik-bootstrap -s 2>/dev/null) 2>&1
+
+                dnf update -y
+                dnf install -y httpd php php-mysqlnd php-fpm php-gd php-xml php-mbstring php-json php-curl php-zip mariadb105 amazon-efs-utils amazon-cloudwatch-agent jq wget tar cronie
+
+                systemctl enable --now httpd
+                systemctl enable --now php-fpm
+
+                mkdir -p /var/www/html/wp-content/uploads
+                mount -t efs -o tls,iam,accesspoint=${EfsAccessPoint} ${EfsFileSystem}:/ /var/www/html/wp-content/uploads
+                echo '${EfsFileSystem}:/ /var/www/html/wp-content/uploads efs _netdev,tls,iam,accesspoint=${EfsAccessPoint} 0 0' >> /etc/fstab
+
+                cd /var/www/html
+                wget -q https://wordpress.org/latest.tar.gz -O /tmp/wordpress.tar.gz
+                tar -xzf /tmp/wordpress.tar.gz --strip-components=1 -C /var/www/html
+                chown -R apache:apache /var/www/html
+                chmod 755 /var/www/html
+
+                DB_ADMIN_SECRET=$(aws secretsmanager get-secret-value --secret-id '${DbAdminSecret}' --region '${AWS::Region}' --query SecretString --output text)
+                WP_DB_SECRET=$(aws secretsmanager get-secret-value --secret-id '${WordpressDbSecret}' --region '${AWS::Region}' --query SecretString --output text)
+                WP_ADMIN_SECRET=$(aws secretsmanager get-secret-value --secret-id '${WordpressAdminSecret}' --region '${AWS::Region}' --query SecretString --output text)
+                WP_ADMIN_USER=$(echo "$WP_ADMIN_SECRET" | jq -r .username)
+                WP_ADMIN_PASSWORD=$(echo "$WP_ADMIN_SECRET" | jq -r .password)
+                DB_ADMIN_USER=$(echo "$DB_ADMIN_SECRET" | jq -r .username)
+                DB_ADMIN_PASSWORD=$(echo "$DB_ADMIN_SECRET" | jq -r .password)
+                WP_DB_USER=$(echo "$WP_DB_SECRET" | jq -r .username)
+                WP_DB_PASSWORD=$(echo "$WP_DB_SECRET" | jq -r .password)
+
+                DB_HOST='${Database.Endpoint.Address}'
+                DB_NAME='${DbName}'
+                for attempt in $(seq 1 60); do
+                  if mysql -h "$DB_HOST" -u "$DB_ADMIN_USER" --password="$DB_ADMIN_PASSWORD" -e "SELECT 1" >/dev/null 2>&1; then
+                    break
+                  fi
+                  sleep 10
+                done
+                mysql -h "$DB_HOST" -u "$DB_ADMIN_USER" --password="$DB_ADMIN_PASSWORD" -e "CREATE USER IF NOT EXISTS '$WP_DB_USER'@'%' IDENTIFIED BY '$WP_DB_PASSWORD'; ALTER USER '$WP_DB_USER'@'%' IDENTIFIED BY '$WP_DB_PASSWORD'; GRANT ALL PRIVILEGES ON \`$DB_NAME\`.* TO '$WP_DB_USER'@'%'; FLUSH PRIVILEGES;"
+
+                set +x
+
+                WP_AUTH_SECRET=$(aws secretsmanager get-secret-value \
+                  --secret-id '${WordpressAuthSecret}' \
+                  --region '${AWS::Region}' \
+                  --query SecretString \
+                  --output text)
+
+                AUTH_KEY=$(printf '%s' 'AUTH_KEY' | openssl dgst -sha256 -hmac "$WP_AUTH_SECRET" -hex | awk '{print $2}')
+                SECURE_AUTH_KEY=$(printf '%s' 'SECURE_AUTH_KEY' | openssl dgst -sha256 -hmac "$WP_AUTH_SECRET" -hex | awk '{print $2}')
+                LOGGED_IN_KEY=$(printf '%s' 'LOGGED_IN_KEY' | openssl dgst -sha256 -hmac "$WP_AUTH_SECRET" -hex | awk '{print $2}')
+                NONCE_KEY=$(printf '%s' 'NONCE_KEY' | openssl dgst -sha256 -hmac "$WP_AUTH_SECRET" -hex | awk '{print $2}')
+                AUTH_SALT=$(printf '%s' 'AUTH_SALT' | openssl dgst -sha256 -hmac "$WP_AUTH_SECRET" -hex | awk '{print $2}')
+                SECURE_AUTH_SALT=$(printf '%s' 'SECURE_AUTH_SALT' | openssl dgst -sha256 -hmac "$WP_AUTH_SECRET" -hex | awk '{print $2}')
+                LOGGED_IN_SALT=$(printf '%s' 'LOGGED_IN_SALT' | openssl dgst -sha256 -hmac "$WP_AUTH_SECRET" -hex | awk '{print $2}')
+                NONCE_SALT=$(printf '%s' 'NONCE_SALT' | openssl dgst -sha256 -hmac "$WP_AUTH_SECRET" -hex | awk '{print $2}')
+
+                cat > /var/www/html/wp-config.php <<WP_CONFIG
+                <?php
+                define('DB_NAME', '$DB_NAME');
+                define('DB_USER', '$WP_DB_USER');
+                define('DB_PASSWORD', '$WP_DB_PASSWORD');
+                define('DB_HOST', '$DB_HOST');
+                define('DB_CHARSET', 'utf8mb4');
+                define('DB_COLLATE', '');
+                define('AUTH_KEY', '$AUTH_KEY');
+                define('SECURE_AUTH_KEY', '$SECURE_AUTH_KEY');
+                define('LOGGED_IN_KEY', '$LOGGED_IN_KEY');
+                define('NONCE_KEY', '$NONCE_KEY');
+                define('AUTH_SALT', '$AUTH_SALT');
+                define('SECURE_AUTH_SALT', '$SECURE_AUTH_SALT');
+                define('LOGGED_IN_SALT', '$LOGGED_IN_SALT');
+                define('NONCE_SALT', '$NONCE_SALT');
+                \$table_prefix = 'wp_';
+                define('WP_DEBUG', false);
+                define('WP_HOME', '${WebsiteUrl}');
+                define('WP_SITEURL', '${WebsiteUrl}');
+                if (!defined('ABSPATH')) { define('ABSPATH', __DIR__ . '/'); }
+                require_once ABSPATH . 'wp-settings.php';
+                WP_CONFIG
+                unset WP_AUTH_SECRET AUTH_KEY SECURE_AUTH_KEY LOGGED_IN_KEY NONCE_KEY
+                unset AUTH_SALT SECURE_AUTH_SALT LOGGED_IN_SALT NONCE_SALT
+
+                chown apache:apache /var/www/html/wp-config.php
+                chmod 640 /var/www/html/wp-config.php
+
+                # ALB forwards the original client address. Trust only proxies inside our VPC.
+                if ! httpd -M 2>/dev/null | grep -q remoteip_module; then
+                  echo 'LoadModule remoteip_module modules/mod_remoteip.so' > /etc/httpd/conf.modules.d/99-nordvik-remoteip.conf
+                fi
+                cat > /etc/httpd/conf.d/nordvik-remoteip.conf <<REMOTEIP
+                RemoteIPHeader X-Forwarded-For
+                RemoteIPTrustedProxy 10.0.0.0/16
+                REMOTEIP
+                cat > /etc/httpd/conf.d/nordvik-admin-restriction.conf <<APACHE
+                <Files "wp-login.php">
+                  Require ip ${AdminCidr}
+                </Files>
+                <Directory "/var/www/html/wp-admin">
+                  Require ip ${AdminCidr}
+                </Directory>
+                APACHE
+                apachectl configtest
+                systemctl restart httpd
+
+                # WordPress setup is performed only if the database is not initialized yet.
+                curl -fsS http://localhost/ >/dev/null || true
+                if ! mysql -h "$DB_HOST" -u "$WP_DB_USER" --password="$WP_DB_PASSWORD" "$DB_NAME" -e "SHOW TABLES LIKE 'wp_options';" | grep -q wp_options; then
+                  wget -q https://raw.githubusercontent.com/wp-cli/builds/gh-pages/phar/wp-cli.phar -O /usr/local/bin/wp
+                  chmod +x /usr/local/bin/wp
+                  SITE_URL='${WebsiteUrl}'
+                  /usr/local/bin/wp core install --path=/var/www/html --url="$SITE_URL" --title='Nordvik Tenant Portal' --admin_user="$WP_ADMIN_USER" --admin_password="$WP_ADMIN_PASSWORD" --admin_email='${NotificationEmail}' --skip-email --allow-root || true
+                fi
+
+                mkdir -p /opt/aws/amazon-cloudwatch-agent/etc
+                cat > /opt/aws/amazon-cloudwatch-agent/etc/amazon-cloudwatch-agent.json <<'CW_AGENT'
+                {
+                  "agent": {
+                    "metrics_collection_interval": 60,
+                    "run_as_user": "root"
+                  },
+                  "metrics": {
+                    "namespace": "CWAgent",
+                    "append_dimensions": {
+                      "AutoScalingGroupName": "${!aws:AutoScalingGroupName}"
+                    },
+                    "aggregation_dimensions": [
+                      ["AutoScalingGroupName"]
+                    ],
+                    "metrics_collected": {
+                      "cpu": {
+                        "measurement": ["usage_active"],
+                        "totalcpu": true
+                      },
+                      "mem": {
+                        "measurement": ["used_percent"]
+                      },
+                      "disk": {
+                        "measurement": ["used_percent"],
+                        "resources": ["/"]
+                      }
+                    }
+                  },
+                  "logs": {
+                    "logs_collected": {
+                      "files": {
+                        "collect_list": [
+                          {
+                            "file_path": "/var/log/httpd/access_log",
+                            "log_group_name": "${WebLogGroup}",
+                            "log_stream_name": "{instance_id}-access"
+                          },
+                          {
+                            "file_path": "/var/log/httpd/error_log",
+                            "log_group_name": "${WebLogGroup}",
+                            "log_stream_name": "{instance_id}-error"
+                          },
+                          {
+                            "file_path": "/var/log/nordvik-bootstrap.log",
+                            "log_group_name": "${WebLogGroup}",
+                            "log_stream_name": "{instance_id}-bootstrap"
+                          }
+                        ]
+                      }
+                    }
+                  }
+                }
+                CW_AGENT
+
+                # Load configuration, start agent and enable it at boot.
+                /opt/aws/amazon-cloudwatch-agent/bin/amazon-cloudwatch-agent-ctl \
+                  -a fetch-config \
+                  -m ec2 \
+                  -c file:/opt/aws/amazon-cloudwatch-agent/etc/amazon-cloudwatch-agent.json \
+                  -s
+
+                systemctl enable amazon-cloudwatch-agent
+
+                # Daily backups. A shared EFS lock prevents duplicate backup jobs from both ASG nodes.
+                cat > /usr/local/bin/nordvik-backup.sh <<BACKUP
+                #!/bin/bash
+                set -euo pipefail
+                exec 9>/var/www/html/wp-content/uploads/.nordvik-backup.lock
+                flock -n 9 || exit 0
+                timestamp=\$(date -u +%Y%m%d-%H%M%S)
+                secret=\$(aws secretsmanager get-secret-value --secret-id '${WordpressDbSecret}' --region '${AWS::Region}' --query SecretString --output text)
+                dbuser=\$(echo "\$secret" | jq -r .username)
+                dbpass=\$(echo "\$secret" | jq -r .password)
+                mysqldump --no-tablespaces --single-transaction -h '${Database.Endpoint.Address}' -u "\$dbuser" --password="\$dbpass" '${DbName}' | gzip > /tmp/nordvik-db-\$timestamp.sql.gz
+                aws s3 cp /tmp/nordvik-db-\$timestamp.sql.gz 's3://${BackupBucket}/database/' --sse AES256
+                tar -czf /tmp/nordvik-files-\$timestamp.tar.gz -C /var/www/html/wp-content uploads
+                aws s3 cp /tmp/nordvik-files-\$timestamp.tar.gz 's3://${BackupBucket}/files/' --sse AES256
+                rm -f /tmp/nordvik-db-\$timestamp.sql.gz /tmp/nordvik-files-\$timestamp.tar.gz
+                BACKUP
+                chmod 750 /usr/local/bin/nordvik-backup.sh
+                echo '15 2 * * * root /usr/local/bin/nordvik-backup.sh >> /var/log/nordvik-backup.log 2>&1' > /etc/cron.d/nordvik-backup
+                chmod 644 /etc/cron.d/nordvik-backup
+                systemctl enable --now crond
+
+                # Signal successful bootstrap in local log.
+                echo 'Nordvik WordPress bootstrap finished.'
+              - WebsiteUrl: !Sub 'http://${LoadBalancer.DNSName}'
+
+  AutoScalingGroup:
+    Type: AWS::AutoScaling::AutoScalingGroup
+    Properties:
+      AutoScalingGroupName: !Sub '${ProjectPrefix}-web-asg'
+      VPCZoneIdentifier:
+        - !Ref PublicSubnetA
+        - !Ref PublicSubnetB
+      LaunchTemplate:
+        LaunchTemplateId: !Ref LaunchTemplate
+        Version: !GetAtt LaunchTemplate.LatestVersionNumber
+      MinSize: '2'
+      DesiredCapacity: '2'
+      MaxSize: '4'
+      HealthCheckType: ELB
+      HealthCheckGracePeriod: 600
+      MetricsCollection:
+        - Granularity: 1Minute
+          Metrics:
+            - GroupMinSize
+            - GroupMaxSize
+            - GroupDesiredCapacity
+            - GroupInServiceInstances
+            - GroupPendingInstances
+            - GroupTerminatingInstances
+            - GroupTotalInstances
+      TargetGroupARNs:
+        - !Ref TargetGroup
+      Tags:
+        - Key: Name
+          Value: !Sub '${ProjectPrefix}-web'
+          PropagateAtLaunch: true
+
+  CpuScalingPolicy:
+    Type: AWS::AutoScaling::ScalingPolicy
+    Properties:
+      AutoScalingGroupName: !Ref AutoScalingGroup
+      PolicyType: TargetTrackingScaling
+      TargetTrackingConfiguration:
+        PredefinedMetricSpecification:
+          PredefinedMetricType: ASGAverageCPUUtilization
+        TargetValue: 50
+
+  AlarmTopic:
+    Type: AWS::SNS::Topic
+    Properties:
+      TopicName: !Sub '${ProjectPrefix}-alerts'
+
+  AlarmEmailSubscription:
+    Type: AWS::SNS::Subscription
+    Properties:
+      Protocol: email
+      Endpoint: !Ref NotificationEmail
+      TopicArn: !Ref AlarmTopic
+
+  CpuAlarm:
+    Type: AWS::CloudWatch::Alarm
+    Properties:
+      AlarmName: !Sub '${ProjectPrefix}-cpu-over-70'
+      AlarmDescription: ASG average CPU above 70 percent for five minutes
+      Namespace: CWAgent
+      MetricName: cpu_usage_active
+      Statistic: Average
+      Period: 300
+      EvaluationPeriods: 1
+      Threshold: 70
+      ComparisonOperator: GreaterThanThreshold
+      TreatMissingData: notBreaching
+      Dimensions:
+        - Name: AutoScalingGroupName
+          Value: !Ref AutoScalingGroup
+      AlarmActions:
+        - !Ref AlarmTopic
+
+  MemoryAlarm:
+    Type: AWS::CloudWatch::Alarm
+    Properties:
+      AlarmName: !Sub '${ProjectPrefix}-memory-over-80'
+      AlarmDescription: ASG aggregated memory utilization above 80 percent
+      Namespace: CWAgent
+      MetricName: mem_used_percent
+      Statistic: Maximum
+      Period: 300
+      EvaluationPeriods: 1
+      Threshold: 80
+      ComparisonOperator: GreaterThanThreshold
+      TreatMissingData: notBreaching
+      Dimensions:
+        - Name: AutoScalingGroupName
+          Value: !Ref AutoScalingGroup
+      AlarmActions:
+        - !Ref AlarmTopic
+
+  DiskAlarm:
+    Type: AWS::CloudWatch::Alarm
+    Properties:
+      AlarmName: !Sub '${ProjectPrefix}-disk-over-80'
+      AlarmDescription: ASG aggregated root disk utilization above 80 percent
+      Namespace: CWAgent
+      MetricName: disk_used_percent
+      Statistic: Maximum
+      Period: 300
+      EvaluationPeriods: 1
+      Threshold: 80
+      ComparisonOperator: GreaterThanThreshold
+      TreatMissingData: notBreaching
+      Dimensions:
+        - Name: AutoScalingGroupName
+          Value: !Ref AutoScalingGroup
+      AlarmActions:
+        - !Ref AlarmTopic
+
+  UnhealthyHostAlarm:
+    Type: AWS::CloudWatch::Alarm
+    Properties:
+      AlarmName: !Sub '${ProjectPrefix}-alb-unhealthy-hosts'
+      AlarmDescription: ALB target group has unhealthy registered targets
+      Namespace: AWS/ApplicationELB
+      MetricName: UnHealthyHostCount
+      Statistic: Maximum
+      Period: 60
+      EvaluationPeriods: 2
+      Threshold: 0
+      ComparisonOperator: GreaterThanThreshold
+      TreatMissingData: notBreaching
+      Dimensions:
+        - Name: LoadBalancer
+          Value: !GetAtt LoadBalancer.LoadBalancerFullName
+        - Name: TargetGroup
+          Value: !GetAtt TargetGroup.TargetGroupFullName
+      AlarmActions:
+        - !Ref AlarmTopic
+
+  Dashboard:
+    Type: AWS::CloudWatch::Dashboard
+    Properties:
+      DashboardName: !Sub '${ProjectPrefix}-dashboard'
+      DashboardBody: !Sub |
+        {
+          "widgets": [
+            {
+              "type": "metric",
+              "x": 0, "y": 0, "width": 12, "height": 6,
+              "properties": {
+                "view": "timeSeries", "region": "${AWS::Region}", "title": "ASG CPU",
+                "metrics": [["CWAgent", "cpu_usage_active", "AutoScalingGroupName", "${AutoScalingGroup}"]],
+                "period": 300, "stat": "Average"
+              }
+            },
+            {
+              "type": "metric",
+              "x": 12, "y": 0, "width": 12, "height": 6,
+              "properties": {
+                "view": "timeSeries", "region": "${AWS::Region}", "title": "EC2 Memory",
+                "metrics": [["CWAgent", "mem_used_percent", "AutoScalingGroupName", "${AutoScalingGroup}"]],
+                "period": 300, "stat": "Maximum"
+              }
+            },
+            {
+              "type": "metric",
+              "x": 0, "y": 6, "width": 12, "height": 6,
+              "properties": {
+                "view": "timeSeries", "region": "${AWS::Region}", "title": "EC2 Disk",
+                "metrics": [["CWAgent", "disk_used_percent", "AutoScalingGroupName", "${AutoScalingGroup}"]],
+                "period": 300, "stat": "Maximum"
+              }
+            },
+            {
+              "type": "metric",
+              "x": 12, "y": 6, "width": 12, "height": 6,
+              "properties": {
+                "view": "timeSeries", "region": "${AWS::Region}", "title": "ALB requests",
+                "metrics": [["AWS/ApplicationELB", "RequestCount", "LoadBalancer", "${LoadBalancer.LoadBalancerFullName}"]],
+                "period": 60, "stat": "Sum"
+              }
+            },
+            {
+              "type": "metric",
+              "x": 0, "y": 12, "width": 12, "height": 6,
+              "properties": {
+                "view": "timeSeries", "region": "${AWS::Region}", "title": "Healthy hosts",
+                "metrics": [["AWS/ApplicationELB", "HealthyHostCount", "LoadBalancer", "${LoadBalancer.LoadBalancerFullName}", "TargetGroup", "${TargetGroup.TargetGroupFullName}"]],
+                "period": 60, "stat": "Minimum"
+              }
+            },
+            {
+              "type": "metric",
+              "x": 12, "y": 12, "width": 12, "height": 6,
+              "properties": {
+                "view": "timeSeries", "region": "${AWS::Region}", "title": "RDS CPU",
+                "metrics": [["AWS/RDS", "CPUUtilization", "DBInstanceIdentifier", "${Database}"]],
+                "period": 300, "stat": "Average"
+              }
+            }
+          ]
+        }
+
+  NordvikAdminGroup:
+    Type: AWS::IAM::Group
+    Properties:
+      GroupName: nordvik-it-admin
+      ManagedPolicyArns:
+        - arn:aws:iam::aws:policy/AdministratorAccess
+
+  NordvikConsultantGroup:
+    Type: AWS::IAM::Group
+    Properties:
+      GroupName: nordvik-consultant-readonly
+      ManagedPolicyArns:
+        - arn:aws:iam::aws:policy/ReadOnlyAccess
+
+Outputs:
+  WebsiteURL:
+    Description: WordPress website URL using the ALB DNS.
+    Value: !Sub 'http://${LoadBalancer.DNSName}'
+  LoadBalancerDNS:
+    Value: !GetAtt LoadBalancer.DNSName
+  VpcId:
+    Value: !Ref Vpc
+  AutoScalingGroup:
+    Value: !Ref AutoScalingGroup
+  DatabaseEndpoint:
+    Value: !GetAtt Database.Endpoint.Address
+  BackupBucketName:
+    Value: !Ref BackupBucket
+  EfsId:
+    Value: !Ref EfsFileSystem
+  AlarmTopicArn:
+    Value: !Ref AlarmTopic
+  WordpressAdminSecretArn:
+    Description: Secret ARN containing initial WordPress admin username and password
+    Value: !Ref WordpressAdminSecret
+  AdminCidrUsed:
+    Value: !Ref AdminCidr
+  Region:
+    Value: !Ref AWS::Region
