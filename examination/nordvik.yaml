@@ -755,10 +755,6 @@ Resources:
                       ["AutoScalingGroupName"]
                     ],
                     "metrics_collected": {
-                      "cpu": {
-                        "measurement": ["usage_active"],
-                        "totalcpu": true
-                      },
                       "mem": {
                         "measurement": ["used_percent"]
                       },
@@ -887,8 +883,8 @@ Resources:
     Properties:
       AlarmName: !Sub '${ProjectPrefix}-cpu-over-70'
       AlarmDescription: ASG average CPU above 70 percent for five minutes
-      Namespace: CWAgent
-      MetricName: cpu_usage_active
+      Namespace: AWS/EC2
+      MetricName: CPUUtilization
       Statistic: Average
       Period: 300
       EvaluationPeriods: 1
@@ -905,7 +901,7 @@ Resources:
     Type: AWS::CloudWatch::Alarm
     Properties:
       AlarmName: !Sub '${ProjectPrefix}-memory-over-80'
-      AlarmDescription: ASG aggregated memory utilization above 80 percent
+      AlarmDescription: EC2 memory utilization above 80 percent
       Namespace: CWAgent
       MetricName: mem_used_percent
       Statistic: Maximum
@@ -924,7 +920,7 @@ Resources:
     Type: AWS::CloudWatch::Alarm
     Properties:
       AlarmName: !Sub '${ProjectPrefix}-disk-over-80'
-      AlarmDescription: ASG aggregated root disk utilization above 80 percent
+      AlarmDescription: EC2 root disk utilization above 80 percent
       Namespace: CWAgent
       MetricName: disk_used_percent
       Statistic: Maximum
@@ -948,7 +944,7 @@ Resources:
       MetricName: UnHealthyHostCount
       Statistic: Maximum
       Period: 60
-      EvaluationPeriods: 2
+      EvaluationPeriods: 3
       Threshold: 0
       ComparisonOperator: GreaterThanThreshold
       TreatMissingData: notBreaching
@@ -967,58 +963,62 @@ Resources:
       DashboardBody: !Sub |
         {
           "widgets": [
-            {
+          {
+              "type": "alarm",
+              "x": 0, "y": 0, "width": 24, "height": 2,
+              "properties": {
+                "alarms": [
+                  "arn:aws:cloudwatch:${AWS::Region}:${AWS::AccountId}:alarm:${ProjectPrefix}-cpu-over-70",
+                  "arn:aws:cloudwatch:${AWS::Region}:${AWS::AccountId}:alarm:${ProjectPrefix}-memory-over-80",
+                  "arn:aws:cloudwatch:${AWS::Region}:${AWS::AccountId}:alarm:${ProjectPrefix}-disk-over-80",
+                  "arn:aws:cloudwatch:${AWS::Region}:${AWS::AccountId}:alarm:${ProjectPrefix}-alb-unhealthy-hosts"
+                ],
+                "title": "Larmstatus"
+              }
+            },
+          {
               "type": "metric",
-              "x": 0, "y": 0, "width": 12, "height": 6,
+              "x": 0, "y": 3, "width": 12, "height": 6,
               "properties": {
                 "view": "timeSeries", "region": "${AWS::Region}", "title": "ASG CPU",
-                "metrics": [["CWAgent", "cpu_usage_active", "AutoScalingGroupName", "${AutoScalingGroup}"]],
+                "metrics": [["AWS/EC2", "CPUUtilization", "AutoScalingGroupName", "${AutoScalingGroup}"]],
                 "period": 300, "stat": "Average"
               }
             },
-            {
+          {
               "type": "metric",
-              "x": 12, "y": 0, "width": 12, "height": 6,
+              "x": 12, "y": 3, "width": 12, "height": 6,
               "properties": {
-                "view": "timeSeries", "region": "${AWS::Region}", "title": "EC2 Memory",
-                "metrics": [["CWAgent", "mem_used_percent", "AutoScalingGroupName", "${AutoScalingGroup}"]],
-                "period": 300, "stat": "Maximum"
+                "view": "timeSeries", "region": "${AWS::Region}", "title": "EC2 Memory and Disk",
+                "metrics": [
+                  ["CWAgent", "mem_used_percent", "AutoScalingGroupName", "${AutoScalingGroup}", {"label": "Memory %"}],
+                  ["CWAgent", "disk_used_percent", "AutoScalingGroupName", "${AutoScalingGroup}", {"label": "Disk"}]
+                ],
+                "period": 300, "stat": "Maximum",
+                "yAxis": {
+                  "left": {"min": 0, "max": 100, "label": "Usage (%)"}}
               }
             },
-            {
+          {
               "type": "metric",
-              "x": 0, "y": 6, "width": 12, "height": 6,
+              "x": 12, "y": 9, "width": 12, "height": 6,
               "properties": {
-                "view": "timeSeries", "region": "${AWS::Region}", "title": "EC2 Disk",
-                "metrics": [["CWAgent", "disk_used_percent", "AutoScalingGroupName", "${AutoScalingGroup}"]],
-                "period": 300, "stat": "Maximum"
-              }
-            },
-            {
-              "type": "metric",
-              "x": 12, "y": 6, "width": 12, "height": 6,
-              "properties": {
-                "view": "timeSeries", "region": "${AWS::Region}", "title": "ALB requests",
+                "view": "singleValue", "sparkline": true, "region": "${AWS::Region}", "title": "ALB requests",
                 "metrics": [["AWS/ApplicationELB", "RequestCount", "LoadBalancer", "${LoadBalancer.LoadBalancerFullName}"]],
                 "period": 60, "stat": "Sum"
               }
             },
-            {
+          {
               "type": "metric",
-              "x": 0, "y": 12, "width": 12, "height": 6,
+              "x": 0, "y": 15, "width": 12, "height": 6,
               "properties": {
-                "view": "timeSeries", "region": "${AWS::Region}", "title": "Healthy hosts",
-                "metrics": [["AWS/ApplicationELB", "HealthyHostCount", "LoadBalancer", "${LoadBalancer.LoadBalancerFullName}", "TargetGroup", "${TargetGroup.TargetGroupFullName}"]],
-                "period": 60, "stat": "Minimum"
-              }
-            },
-            {
-              "type": "metric",
-              "x": 12, "y": 12, "width": 12, "height": 6,
-              "properties": {
-                "view": "timeSeries", "region": "${AWS::Region}", "title": "RDS CPU",
-                "metrics": [["AWS/RDS", "CPUUtilization", "DBInstanceIdentifier", "${Database}"]],
-                "period": 300, "stat": "Average"
+                "view": "timeSeries", "region": "${AWS::Region}", "title": "ALB Healthy and Unhealthy hosts",
+                "metrics": [
+                  ["AWS/ApplicationELB", "HealthyHostCount", "LoadBalancer", "${LoadBalancer.LoadBalancerFullName}", "TargetGroup", "${TargetGroup.TargetGroupFullName}", {"label": "Healthy"}],
+                  ["AWS/ApplicationELB", "UnHealthyHostCount", "LoadBalancer", "${LoadBalancer.LoadBalancerFullName}", "TargetGroup", "${TargetGroup.TargetGroupFullName}", {"label": "Unhealthy"}]
+                ],
+                "period": 60, "stat": "Minimum",
+                "yAxis": { "left": {"min": 0, "label": "Number of hosts"}}
               }
             }
           ]
