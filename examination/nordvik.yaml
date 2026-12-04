@@ -264,7 +264,7 @@ Resources:
   AlbSecurityGroup:
     Type: AWS::EC2::SecurityGroup
     Properties:
-      GroupDescription: HTTP AND HTTPS from everyone to the load balancer
+      GroupDescription: HTTP AND HTTPS access from everyone to the load balancer
       VpcId: !Ref Vpc
       SecurityGroupIngress:
         - IpProtocol: tcp
@@ -282,7 +282,7 @@ Resources:
   WebSecurityGroup:
     Type: AWS::EC2::SecurityGroup
     Properties:
-      GroupDescription: WordPress web tier - ingress only from ALB
+      GroupDescription: EC2 access only from ALB and SSH from AdminCidr
       VpcId: !Ref Vpc
       SecurityGroupIngress:
         - IpProtocol: tcp
@@ -300,7 +300,7 @@ Resources:
   DbSecurityGroup:
     Type: AWS::EC2::SecurityGroup
     Properties:
-      GroupDescription: MySQL only from Nordvik WordPress instances
+      GroupDescription: MySQL access to database only from EC2 instances
       VpcId: !Ref Vpc
       SecurityGroupIngress:
         - IpProtocol: tcp
@@ -314,7 +314,7 @@ Resources:
   EfsSecurityGroup:
     Type: AWS::EC2::SecurityGroup
     Properties:
-      GroupDescription: NFS EFS access only from WordPress instances
+      GroupDescription: NFS access to EFS only from EC2 instances
       VpcId: !Ref Vpc
       SecurityGroupIngress:
         - IpProtocol: tcp
