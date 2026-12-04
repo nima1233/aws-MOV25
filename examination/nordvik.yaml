@@ -252,15 +252,6 @@ Resources:
       SubnetId: !Ref PublicSubnetB
       NetworkAclId: !Ref PublicNacl
 
-  S3GatewayEndpoint:
-    Type: AWS::EC2::VPCEndpoint
-    Properties:
-      VpcId: !Ref Vpc
-      VpcEndpointType: Gateway
-      ServiceName: !Sub 'com.amazonaws.${AWS::Region}.s3'
-      RouteTableIds:
-        - !Ref PublicRouteTable
-
   AlbSecurityGroup:
     Type: AWS::EC2::SecurityGroup
     Properties:
