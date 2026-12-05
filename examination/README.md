@@ -127,7 +127,11 @@ CPU användningen övervakas för att upptäcka när webbservrarna börjar få h
 
 Minnesanvändningen övervakas för att upptäcka om EC2 instanserna börjar få slut på tillgängligt arbetsminne. Om minnesanvändningen överstiger 80% skickas ett larm till Nordviks driftmejl. Hög minnesanvändning kan påverka EC2 instansernas prestanda och i värsta fall leda till att tjänster slutar fungera som de ska.
 
-Diskanvändningen övervakas för att upptäcka om lagringsutrymmet på EC2 instanserna börjar ta slut. Om diskanvändningen överstiger 80% skickas ett larm till Nordviks driftmejl. Detta är viktigt eftersom loggfiler, temporära filer och annan data kan fylla upp diskutrymmet och orsaka problem för webbservern.
+Diskanvändningen övervakas för att upptäcka om lagringsutrymmet på EC2 instanserna börjar ta slut. Om diskanvändningen överstiger 80% skickas ett larm till Nordviks driftmejl. Detta är viktigt eftersom loggfiler, temporära filer och annan data kan fylla upp diskutrymmet och orsaka problem för webbservern.  
+
+**Mailet som larmen ska till måste godkänna AWS prenumerationen innan den kan få larmen utskickade.** 
+
+#### Test på alla uppsatta larm som skickar notis via mejl ![larm](bilder/larm.png)
 
 Loggning används för att kunna undersöka vad som händer i systemet och underlätta felsökning. CloudWatch Agent skickar bland annat Apache loggar och loggar från uppstart av EC2 instanserna till CloudWatch Logs. Loggarna gör det möjligt att undersöka exempelvis felaktiga HTTP förfrågningar, problem vid uppstart och andra händelser på webbservrarna.
 
